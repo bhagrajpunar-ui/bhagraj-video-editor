@@ -1,6 +1,10 @@
 package com.bhagraj.videoeditor
 
 import android.net.Uri
+import android.content.ContentValues
+import android.os.Build
+import android.provider.MediaStore
+import android.media.MediaScannerConnection
 import android.os.Bundle
 import android.os.Environment
 import android.widget.Toast
@@ -101,8 +105,8 @@ fun BhagrajEditorApp() {
             Toast.makeText(context, "Trim range सही चुनें", Toast.LENGTH_SHORT).show()
             return
         }
-        val outputDir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
-        val outputFile = File(outputDir, "BHAGRAJ_EDIT_${System.currentTimeMillis()}.mp4")
+        // Export to a temporary file, then publish it to the public Gallery.
+        val outputFile = File(context.cacheDir, "BHAGRAJ_EDIT_${System.currentTimeMillis()}.mp4")
         val clippedItem = MediaItem.Builder()
             .setUri(source)
             .setClippingConfiguration(
@@ -118,9 +122,51 @@ fun BhagrajEditorApp() {
         val transformer = Transformer.Builder(context)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    exporting = false
-                    exportMessage = "Export पूरा हुआ: ${outputFile.name}"
-                    Toast.makeText(context, "वीडियो सेव हुआ: Movies/BHAGRAJ", Toast.LENGTH_LONG).show()
+                    try {
+                        val displayName = outputFile.name
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val values = ContentValues().apply {
+                                put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+                                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/BHAGRAJ")
+                                put(MediaStore.Video.Media.IS_PENDING, 1)
+                            }
+                            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                            val itemUri = context.contentResolver.insert(collection, values)
+                                ?: throw IllegalStateException("Gallery में वीडियो की जगह नहीं बन सकी")
+                            try {
+                                context.contentResolver.openOutputStream(itemUri)?.use { output ->
+                                    outputFile.inputStream().use { input -> input.copyTo(output) }
+                                } ?: throw IllegalStateException("Gallery में वीडियो कॉपी नहीं हो सका")
+                                val publish = ContentValues().apply {
+                                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                                }
+                                context.contentResolver.update(itemUri, publish, null, null)
+                            } catch (e: Exception) {
+                                context.contentResolver.delete(itemUri, null, null)
+                                throw e
+                            }
+                        } else {
+                            val publicDir = File(
+                                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                                "BHAGRAJ"
+                            )
+                            if (!publicDir.exists() && !publicDir.mkdirs()) {
+                                throw IllegalStateException("Movies/BHAGRAJ फोल्डर नहीं बन सका")
+                            }
+                            val publicFile = File(publicDir, displayName)
+                            outputFile.copyTo(publicFile, overwrite = true)
+                            MediaScannerConnection.scanFile(context, arrayOf(publicFile.absolutePath), arrayOf("video/mp4"), null)
+                        }
+                        outputFile.delete()
+                        exporting = false
+                        exportMessage = "गैलरी में सेव हुआ: Movies/BHAGRAJ/$displayName"
+                        Toast.makeText(context, "वीडियो Gallery → Movies → BHAGRAJ में सेव हुआ", Toast.LENGTH_LONG).show()
+                    } catch (e: Exception) {
+                        exporting = false
+                        exportMessage = "Export हुआ, लेकिन Gallery में सेव नहीं हुआ: ${e.message}"
+                        Toast.makeText(context, exportMessage, Toast.LENGTH_LONG).show()
+                    }
                 }
                 override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
                     exporting = false
