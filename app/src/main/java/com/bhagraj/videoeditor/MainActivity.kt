@@ -2,6 +2,8 @@ package com.bhagraj.videoeditor
 
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -9,6 +11,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,8 +26,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.Composition
 import androidx.media3.ui.PlayerView
+import java.io.File
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -29,18 +44,43 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BhagrajEditorApp() {
     val context = LocalContext.current
     var selectedVideo by remember { mutableStateOf<Uri?>(null) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var trimStartMs by remember { mutableLongStateOf(0L) }
+    var trimEndMs by remember { mutableLongStateOf(0L) }
+    var exporting by remember { mutableStateOf(false) }
+    var exportMessage by remember { mutableStateOf("") }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         selectedVideo = uri
+        durationMs = 0L
+        positionMs = 0L
+        trimStartMs = 0L
+        trimEndMs = 0L
     }
     val player = remember { ExoPlayer.Builder(context).build() }
 
     DisposableEffect(Unit) {
-        onDispose { player.release() }
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && player.duration > 0) {
+                    durationMs = player.duration
+                    trimEndMs = player.duration
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
     }
+
     LaunchedEffect(selectedVideo) {
         selectedVideo?.let {
             player.setMediaItem(MediaItem.fromUri(it))
@@ -48,22 +88,69 @@ fun BhagrajEditorApp() {
             player.playWhenReady = false
         }
     }
+    LaunchedEffect(player.isPlaying) {
+        while (true) {
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+            kotlinx.coroutines.delay(250)
+        }
+    }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Color(0xFFB68CFF),
-            secondary = Color(0xFF8D6BFF),
-            background = Color(0xFF090910),
-            surface = Color(0xFF171722)
-        )
-    ) {
+    fun exportTrimmedVideo() {
+        val source = selectedVideo ?: return
+        if (trimEndMs <= trimStartMs) {
+            Toast.makeText(context, "Trim range सही चुनें", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val outputDir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
+        val outputFile = File(outputDir, "BHAGRAJ_EDIT_${System.currentTimeMillis()}.mp4")
+        val clippedItem = MediaItem.Builder()
+            .setUri(source)
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(trimStartMs)
+                    .setEndPositionMs(trimEndMs)
+                    .build()
+            )
+            .build()
+        val editedItem = EditedMediaItem.Builder(clippedItem).build()
+        exporting = true
+        exportMessage = "वीडियो एक्सपोर्ट हो रहा है…"
+        val transformer = Transformer.Builder(context)
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    exporting = false
+                    exportMessage = "Export पूरा हुआ: ${outputFile.name}"
+                    Toast.makeText(context, "वीडियो सेव हुआ: Movies/BHAGRAJ", Toast.LENGTH_LONG).show()
+                }
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    exporting = false
+                    exportMessage = "Export में समस्या: ${exportException.message ?: "Unknown error"}"
+                    Toast.makeText(context, exportMessage, Toast.LENGTH_LONG).show()
+                }
+            })
+            .build()
+        try {
+            transformer.start(editedItem, outputFile.absolutePath)
+        } catch (e: Exception) {
+            exporting = false
+            exportMessage = "Export शुरू नहीं हुआ: ${e.message}"
+        }
+    }
+
+    MaterialTheme(colorScheme = darkColorScheme(
+        primary = Color(0xFFB68CFF),
+        secondary = Color(0xFF8D6BFF),
+        background = Color(0xFF090910),
+        surface = Color(0xFF171722)
+    )) {
         Column(
-            modifier = Modifier.fillMaxSize().background(Color(0xFF090910)).padding(16.dp),
+            modifier = Modifier.fillMaxSize().background(Color(0xFF090910)).padding(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("BHAGRAJ", color = Color.White, fontSize = 25.sp)
             Text("VIDEO EDITOR", color = Color(0xFFB68CFF), fontSize = 13.sp, letterSpacing = 4.sp)
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
+
             Box(
                 modifier = Modifier.fillMaxWidth().weight(1f)
                     .background(Color(0xFF171722), RoundedCornerShape(18.dp)),
@@ -71,25 +158,86 @@ fun BhagrajEditorApp() {
             ) {
                 if (selectedVideo != null) {
                     AndroidView(
-                        factory = { ctx -> PlayerView(ctx).apply { this.player = player } },
+                        factory = { ctx -> PlayerView(ctx).apply { this.player = player; useController = false } },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("▶", color = Color(0xFFB68CFF), fontSize = 48.sp)
+                        Icon(Icons.Default.VideoLibrary, null, tint = Color(0xFFB68CFF), modifier = Modifier.size(54.dp))
                         Text("आपका वीडियो यहाँ दिखाई देगा", color = Color.White)
                         Text("शुरू करने के लिए वीडियो चुनें", color = Color.LightGray, fontSize = 12.sp)
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+
+            if (selectedVideo != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(timeLabel(positionMs), color = Color.White, fontSize = 12.sp)
+                    Slider(
+                        value = positionMs.toFloat().coerceIn(0f, durationMs.coerceAtLeast(1L).toFloat()),
+                        onValueChange = { player.seekTo(it.toLong()) },
+                        valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(timeLabel(durationMs), color = Color.LightGray, fontSize = 12.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { if (player.isPlaying) player.pause() else player.play() }) {
+                        Icon(if (player.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null)
+                        Text(if (player.isPlaying) "Pause" else "Play")
+                    }
+                    Text("Timeline / Trim", color = Color.White, fontSize = 14.sp)
+                }
+                if (durationMs > 0L) {
+                    Text("Trim range: ${timeLabel(trimStartMs)} – ${timeLabel(trimEndMs)}", color = Color(0xFFB68CFF), fontSize = 13.sp)
+                    RangeSlider(
+                        value = trimStartMs.toFloat()..trimEndMs.toFloat(),
+                        onValueChange = { range ->
+                            trimStartMs = range.start.toLong()
+                            trimEndMs = range.endInclusive.toLong()
+                        },
+                        valueRange = 0f..durationMs.toFloat(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { trimStartMs = positionMs.coerceIn(0L, trimEndMs - 1L) },
+                            modifier = Modifier.weight(1f)
+                        ) { Icon(Icons.Default.ContentCut, null); Text("Start यहाँ") }
+                        OutlinedButton(
+                            onClick = { trimEndMs = positionMs.coerceIn(trimStartMs + 1L, durationMs) },
+                            modifier = Modifier.weight(1f)
+                        ) { Icon(Icons.Default.ContentCut, null); Text("End यहाँ") }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
             Button(
                 onClick = { picker.launch("video/*") },
-                modifier = Modifier.fillMaxWidth().height(54.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(14.dp)
             ) { Text("＋  वीडियो चुनें", fontSize = 17.sp) }
-            Spacer(Modifier.height(12.dp))
-            Text("अगला चरण: Timeline • Trim • Filters • Export", color = Color.LightGray, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = { exportTrimmedVideo() },
+                enabled = selectedVideo != null && durationMs > 0L && !exporting,
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                if (exporting) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Text("Trim करके Export करें")
+            }
+            if (exportMessage.isNotBlank()) {
+                Text(exportMessage, color = Color.LightGray, fontSize = 11.sp)
+            }
+            Text("Made by BHAGRAJ", color = Color.Gray, fontSize = 11.sp)
         }
     }
+}
+
+private fun timeLabel(ms: Long): String {
+    val seconds = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    return String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60)
 }
